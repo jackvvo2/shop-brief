@@ -1,0 +1,41 @@
+{
+  "name": "shop-brief",
+  "version": "1.0.0",
+  "description": "Shop Brief: Vendor price-spike detector & 5-line Monday ops brief powered by Netlify Database and Netlify AI Gateway",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build",
+    "scan:secrets": "node scripts/scan-secrets.mjs"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@netlify/database": "^2.0.4",
+    "openai": "^7.74.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "@netlify/functions": "^7.0.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jackvvo2/shop-brief.git"
+  }
+}
