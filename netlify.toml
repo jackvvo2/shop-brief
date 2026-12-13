@@ -1,0 +1,24 @@
+# Shop Brief — Netlify config.
+# No AI provider keys here on purpose: Netlify AI Gateway injects OPENAI_API_KEY /
+# OPENAI_BASE_URL into functions automatically after the first production deploy.
+# Netlify Database migrations in netlify/database/migrations/ are applied on deploy.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "DENY"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

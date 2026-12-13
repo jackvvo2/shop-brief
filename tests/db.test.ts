@@ -1,0 +1,178 @@
+/**
+ * Runs the real migration and every repository query against an in-process
+ * Postgres (PGlite), then drives the HTTP handlers end-to-end.
+ */
+import { beforeAll, describe, expect, it } from "vitest";
+import { readFileSync, readdirSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { Q } from "../src/server/db.ts";
+import { cacheGet, cachePut, itemHistory, listBriefs, rateLimitHit, saveBrief, saveSnapshot, sha256, tableCounts } from "../src/server/repo.ts";
+import { handleAnalyze, FALLBACK_LABEL } from "../src/server/analyzeHandler.ts";
+import { handleBriefs, handleHistory, handleStatus } from "../src/server/briefsHandler.ts";
+import { MODELS, BRIEF_SYSTEM } from "../src/server/ai.ts";
+import { analyze, parseLines } from "../src/lib/pricing.ts";
+import { getScenario } from "../src/lib/scenarios.ts";
+import type { AnalyzeResponse } from "../src/lib/types.ts";
+
+let pg: PGlite;
+const newQ = () => new Q(async (strings, values) => {
+  const text = strings.reduce((a, s, i) => a + s + (i < values.length ? "$" + (i + 1) : ""), "");
+  return (await pg.query<Record<string, unknown>>(text, values as unknown[])).rows;
+});
+
+beforeAll(async () => {
+  pg = new PGlite();
+  const dir = new URL("../netlify/database/migrations/", import.meta.url);
+  const files = readdirSync(dir).filter((f) => /^\d+_[a-z0-9_-]+\.sql$/.test(f)).sort();
+  expect(files).toEqual(["0001_init.sql"]);
+  for (const f of files) await pg.exec(readFileSync(new URL(f, dir), "utf8"));
+});
+
+const post = (url: string, body: unknown) => new Request("http://x" + url, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+
+describe("migration + repository", () => {
+  it("creates the four core tables plus the rate limiter", async () => {
+    const r = await pg.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY 1");
+    expect(r.rows.map((x) => x.table_name)).toEqual(["ai_cache", "line_items", "rate_limits", "saved_briefs", "snapshots"]);
+  });
+
+  it("stores a snapshot once (content hash) with all line items", async () => {
+    const q = newQ();
+    const items = parseLines("Oat milk, 4, 12x1L case, 38.40, Dairy\nLemons, 1, 36ct, 9.00, Pier").items;
+    const a = await saveSnapshot(q, { shop: "T", weekLabel: "W1", weekIndex: 0, source: "paste", scenario: null, items });
+    const b = await saveSnapshot(q, { shop: "T", weekLabel: "W1", weekIndex: 0, source: "paste", scenario: null, items });
+    expect(a.created).toBe(true);
+    expect(b).toEqual({ id: a.id, created: false });
+    const li = await pg.query<{ c: number }>("SELECT COUNT(*)::int c FROM line_items WHERE snapshot_id = $1", [a.id]);
+    expect(li.rows[0].c).toBe(2);
+    expect(q.logs.map((l) => l.label)).toEqual(["Save weekly snapshot", "Save line items (bulk unnest)", "Save weekly snapshot", "Reuse existing snapshot"]);
+  });
+
+  it("computes week-over-week history with LAG()", async () => {
+    const q = newQ();
+    const w2 = parseLines("Oat milk, 4, 12x1L case, 45.36, Dairy").items;
+    await saveSnapshot(q, { shop: "T", weekLabel: "W2", weekIndex: 1, source: "paste", scenario: null, items: w2 });
+    const h = await itemHistory(q, w2[0].canonicalKey, null);
+    expect(h.map((p) => p.weekLabel)).toEqual(["W2", "W1"]);
+    expect(h[0].unitPrice! * 1000).toBeCloseTo(3.78, 4);
+    expect(h[0].changePct).toBe(18.1);
+    expect(h[1].changePct).toBeNull();
+  });
+
+  it("saves and lists briefs with a total", async () => {
+    const q = newQ();
+    const lines = ["Sales & labor: a", "Price spikes: b", "Drops & pack traps: c", "Bills due: d", "Action: e"];
+    const saved = await saveBrief(q, { shop: "T", scenario: "x", weekWindow: "W2 vs W1", lines, facts: { a: 1 }, source: "deterministic", model: null, prevSnapshotId: null, curSnapshotId: null });
+    expect(saved.lines).toEqual(lines);
+    const list = await listBriefs(q, 5);
+    expect(list.total).toBe(1);
+    expect(list.briefs[0].id).toBe(saved.id);
+  });
+
+  it("reads and writes the AI cache, counting hits", async () => {
+    const q = newQ();
+    expect(await cacheGet(q, "h1")).toBeNull();
+    await cachePut(q, "h1", "brief", "gpt-5.4-nano", { lines: ["x"] }, 640);
+    expect(await cacheGet(q, "h1")).toEqual({ output: { lines: ["x"] }, model: "gpt-5.4-nano", latencyMs: 640 });
+    const r = await pg.query<{ hit_count: number }>("SELECT hit_count FROM ai_cache WHERE input_hash='h1'");
+    expect(r.rows[0].hit_count).toBe(1);
+  });
+
+  it("rate-limits per bucket in a fixed window", async () => {
+    const q = newQ();
+    const res = [];
+    for (let i = 0; i < 4; i++) res.push((await rateLimitHit(q, "ai:test", 3, 60)).allowed);
+    expect(res).toEqual([true, true, true, false]);
+    await pg.query("UPDATE rate_limits SET window_start = NOW() - interval '2 minutes' WHERE bucket = 'ai:test'");
+    expect((await rateLimitHit(q, "ai:test", 3, 60))).toEqual({ allowed: true, hits: 1 });
+  });
+
+  it("counts rows", async () => {
+    const c = await tableCounts(newQ());
+    expect(c.snapshots).toBeGreaterThanOrEqual(2);
+    expect(Object.keys(c)).toEqual(["snapshots", "line_items", "saved_briefs", "ai_cache"]);
+  });
+});
+
+describe("HTTP handlers end-to-end", () => {
+  it("analyze without AI Gateway env returns the labelled deterministic fallback and persists both weeks", async () => {
+    delete process.env.OPENAI_API_KEY;
+    const res = await handleAnalyze(post("/api/analyze", { scenarioId: "coffee-dairy-spike" }), "1.2.3.4", newQ());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AnalyzeResponse;
+    expect(body.brief.source).toBe("deterministic");
+    expect(body.brief.label).toBe(FALLBACK_LABEL);
+    expect(body.brief.lines).toHaveLength(5);
+    expect(body.snapshots.prevId).toBeGreaterThan(0);
+    expect(body.snapshots.curId).toBeGreaterThan(0);
+    expect(body.hood.db.connected).toBe(true);
+    expect(body.hood.db.queries.length).toBeGreaterThanOrEqual(4);
+    expect(body.hood.ai.brief.reason).toBe("gateway-not-injected");
+    expect(body.summary.packTraps).toBe(2);
+  });
+
+  it("serves the brief from ai_cache (no network) and validates it", async () => {
+    const s = getScenario("clean-week")!;
+    const a = analyze(s.prevText, s.curText, s.context);
+    const aiLines = [
+      "Sales & labor: $9,122.00 in sales (+1.2%); labor at 29.5% is under the 30.0% target.",
+      "Price spikes: none this week.",
+      "Drops & pack traps: no real drops and no pack traps.",
+      "Bills due: Northside Dairy Co. $203.76 on Tue Dec 15.",
+      "Action: No price action needed — keep current orders and re-check next Monday.",
+    ];
+    const hash = await sha256("brief:v1:" + MODELS.join(",") + ":" + BRIEF_SYSTEM + ":" + JSON.stringify({ facts: a.facts, draft: a.fallback }));
+    await pg.query("INSERT INTO ai_cache (input_hash, kind, model, output, latency_ms) VALUES ($1,'brief','gpt-5.4-nano',$2::jsonb,812)", [hash, JSON.stringify({ lines: aiLines })]);
+    const body = (await (await handleAnalyze(post("/api/analyze", { scenarioId: "clean-week" }), "1.2.3.4", newQ())).json()) as AnalyzeResponse;
+    expect(body.brief).toMatchObject({ source: "ai-cache", cacheHit: true, model: "gpt-5.4-nano", latencyMs: 812, lines: aiLines });
+  });
+
+  it("ignores a cached AI brief that contains an invented number", async () => {
+    const s = getScenario("pack-size-trap")!;
+    const a = analyze(s.prevText, s.curText, s.context);
+    const bad = [...a.fallback];
+    bad[1] = "Price spikes: chai is up 99.9%.";
+    const hash = await sha256("brief:v1:" + MODELS.join(",") + ":" + BRIEF_SYSTEM + ":" + JSON.stringify({ facts: a.facts, draft: a.fallback }));
+    await pg.query("INSERT INTO ai_cache (input_hash, kind, model, output) VALUES ($1,'brief','m',$2::jsonb)", [hash, JSON.stringify({ lines: bad })]);
+    const body = (await (await handleAnalyze(post("/api/analyze", { scenarioId: "pack-size-trap" }), "1.2.3.4", newQ())).json()) as AnalyzeResponse;
+    expect(body.brief.source).toBe("deterministic");
+    expect(body.brief.lines).toEqual(a.fallback);
+  });
+
+  it("analyzes pasted text and reports bad input clearly", async () => {
+    const ok = await handleAnalyze(post("/api/analyze", { prevText: "Milk 1 gal x2 @ $4.00 — D", curText: "Milk 1 gal x2 @ $4.40 — D" }), "ip", newQ());
+    expect(ok.status).toBe(200);
+    const bad = await handleAnalyze(post("/api/analyze", { prevText: "nothing", curText: "here" }), "ip", newQ());
+    expect(bad.status).toBe(422);
+    expect((await handleAnalyze(post("/api/analyze", { prevText: "x".repeat(20001), curText: "y" }), "ip", newQ())).status).toBe(413);
+    expect((await handleAnalyze(new Request("http://x/api/analyze"), "ip", newQ())).status).toBe(405);
+  });
+
+  it("works with no database at all (local preview)", async () => {
+    const res = await handleAnalyze(post("/api/analyze", { scenarioId: "pack-size-trap" }), "ip", null);
+    const body = (await res.json()) as AnalyzeResponse;
+    expect(res.status).toBe(200);
+    expect(body.hood.db.connected).toBe(false);
+    expect(body.brief.label).toBe(FALLBACK_LABEL);
+    expect((await handleBriefs(post("/api/briefs", {}), "ip", null)).status).toBe(503);
+  });
+
+  it("saves a brief through POST /api/briefs and lists it", async () => {
+    const s = getScenario("coffee-dairy-spike")!;
+    const lines = analyze(s.prevText, s.curText, s.context).fallback;
+    const res = await handleBriefs(post("/api/briefs", { lines, facts: {}, source: "deterministic", weekWindow: "Dec 7 – Dec 13 vs Nov 30 – Dec 6", scenario: s.id }), "9.9.9.9", newQ());
+    expect(res.status).toBe(201);
+    const list = await (await handleBriefs(new Request("http://x/api/briefs?limit=5"), "9.9.9.9", newQ())).json();
+    expect(list.briefs[0].lines).toEqual(lines);
+    expect((await handleBriefs(post("/api/briefs", { lines: ["nope"] }), "9.9.9.9", newQ())).status).toBe(400);
+  });
+
+  it("history and status endpoints", async () => {
+    const key = analyze("Oat milk, 1, 12x1L, 38.40, D", "Oat milk, 1, 12x1L, 38.40, D", getScenario("clean-week")!.context).rows[0].key;
+    const h = await (await handleHistory(new Request("http://x/api/history?key=" + encodeURIComponent(key)), newQ())).json();
+    expect(h.points.length).toBeGreaterThan(0);
+    const st = await (await handleStatus(newQ())).json();
+    expect(st.db.connected).toBe(true);
+    expect(st.ai.injected).toBe(false);
+  });
+});
