@@ -209,7 +209,14 @@ textarea:focus { outline: 2px solid var(--accent-2); outline-offset: 1px; border
 /* tablet */
 @media (max-width: 1080px) {
   .layout { grid-template-columns: 1fr; }
-  .stats { grid-template-columns: repeat(2, 1fr); }
+  .stats { grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat { padding: 10px 12px; }
+  .stat-value { font-size: 1.6rem; }
+  .stat-sub { font-size: 0.78rem; }
+  /* chips: one tidy grid row on tablet, nothing wraps onto an orphan line */
+  .scenarios { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .scenarios .eyebrow { grid-column: 1 / -1; margin: 0; }
+  .scenarios .pill { white-space: normal; text-align: center; line-height: 1.2; padding: 8px 10px; }
   /* Netlify proof right after the brief on tablet/mobile; history last. */
   .main-col, .side-col { display: contents; }
   #brief { order: 1; }
@@ -224,7 +231,7 @@ textarea:focus { outline: 2px solid var(--accent-2); outline-offset: 1px; border
   h1 { font-size: 1.6rem; }
   .masthead { flex-direction: column; align-items: flex-start; gap: 8px; padding-bottom: 10px; }
   .mark { width: 40px; height: 40px; }
-  .tagline { font-size: 0.9rem; margin-top: 2px; }
+  .tagline { font-size: 0.86rem; margin-top: 2px; line-height: 1.35; }
   .mast-right { justify-content: space-between; width: 100%; flex-wrap: nowrap; gap: 8px; }
   .chip { font-size: 0.74rem; padding: 4px 10px; }
   .link-btn { white-space: nowrap; font-size: 0.86rem; }
@@ -232,12 +239,14 @@ textarea:focus { outline: 2px solid var(--accent-2); outline-offset: 1px; border
   .scenarios { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
   .scenarios .eyebrow { grid-column: 1 / -1; margin: 0; }
   .scenarios .pill { white-space: normal; text-align: center; line-height: 1.2; padding: 8px 10px; }
-  .scenarios .pill.outline { grid-column: 1 / -1; }
-  .window-line { margin: 0 0 10px; font-size: 0.82rem; }
-  .stats { gap: 10px; }
-  .stat { padding: 12px 14px; }
-  .stat-value { font-size: 1.55rem; }
-  .stat-sub { font-size: 0.8rem; }
+  .scenarios .eyebrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .hide-sm { display: none; }
+  .window-line { margin: 0 0 8px; font-size: 0.82rem; }
+  .stats { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .stat { padding: 8px 12px; }
+  .stat-label { font-size: 0.68rem; }
+  .stat-value { font-size: 1.35rem; margin-top: 0; }
+  .stat-sub { font-size: 0.76rem; line-height: 1.3; }
   .card { padding: 16px; }
   .brief-lines li { font-size: 0.98rem; padding-left: 36px; }
   .paste-grid { grid-template-columns: 1fr; }

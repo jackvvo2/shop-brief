@@ -216,7 +216,7 @@ export default function App() {
           </div>
         </div>
         <div className="mast-right">
-          <span className="chip shop">Harbor Roast Cafe · fictional demo shop</span>
+          <span className="chip shop">Harbor Roast Cafe · fictional demo</span>
           <button className="link-btn" onClick={() => { setHoodOpen(true); scrollToId("hood"); }}>Under the hood ↓</button>
         </div>
       </header>
@@ -230,7 +230,7 @@ export default function App() {
         <button className={"pill outline" + (pasteOpen ? " active" : "")} onClick={() => setPasteOpen((o) => !o)}>Paste your own CSV</button>
       </nav>
 
-      <p className="window-line" aria-live="polite">{windowLabel ? <>Comparing <b>{windowLabel}</b> · fictional demo data</> : "Loading this week's comparison…"}</p>
+      <p className="window-line" aria-live="polite">{windowLabel ? <>Comparing <b>{windowLabel}</b><span className="hide-sm"> · fictional demo data</span></> : "Loading this week's comparison…"}</p>
 
       {pasteOpen && (
         <section className="card paste" aria-label="Paste your own data">
