@@ -84,7 +84,7 @@ export async function itemHistory(q: Q, canonicalKey: string, scenario: string |
   });
 }
 
-export interface SavedBrief { id: number; shop: string; scenario: string | null; weekWindow: string; lines: string[]; source: string; model: string | null; createdAt: string }
+export interface SavedBrief { inserted?: boolean; id: number; shop: string; scenario: string | null; weekWindow: string; lines: string[]; source: string; model: string | null; createdAt: string }
 
 function toBrief(r: Record<string, unknown>): SavedBrief {
   const lines = typeof r.lines === "string" ? JSON.parse(r.lines) : r.lines;
@@ -98,12 +98,17 @@ export async function saveBrief(q: Q, b: {
   shop: string; scenario: string | null; weekWindow: string; lines: string[]; facts: unknown; source: string; model: string | null;
   prevSnapshotId: number | null; curSnapshotId: number | null;
 }): Promise<SavedBrief> {
-  const rows = await q.sql("Save brief to history")`
-    INSERT INTO saved_briefs (shop, scenario, week_window, lines, facts, source, model, prev_snapshot_id, cur_snapshot_id)
-    VALUES (${b.shop}, ${b.scenario}, ${b.weekWindow}, ${JSON.stringify(b.lines)}::jsonb, ${JSON.stringify(b.facts)}::jsonb,
-            ${b.source}, ${b.model}, ${b.prevSnapshotId}, ${b.curSnapshotId})
-    RETURNING id, shop, scenario, week_window, lines, source, model, created_at`;
-  return toBrief(rows[0]);
+  // Identical briefs (same shop, scenario, window and text) are stored once: re-saving refreshes the existing row (migration 0003).
+  const linesJson = JSON.stringify(b.lines);
+  const rows = await q.sql("Save brief to history (dedupe by content hash)")`
+    INSERT INTO saved_briefs (shop, scenario, week_window, lines, facts, source, model, prev_snapshot_id, cur_snapshot_id, content_hash)
+    VALUES (${b.shop}, ${b.scenario}, ${b.weekWindow}, ${linesJson}::jsonb, ${JSON.stringify(b.facts)}::jsonb,
+            ${b.source}, ${b.model}, ${b.prevSnapshotId}, ${b.curSnapshotId},
+            md5(${b.shop}::text || '|' || COALESCE(${b.scenario}::text, '') || '|' || ${b.weekWindow}::text || '|' || (${linesJson}::jsonb)::text))
+    ON CONFLICT (content_hash) DO UPDATE SET created_at = NOW(), prev_snapshot_id = EXCLUDED.prev_snapshot_id,
+      cur_snapshot_id = EXCLUDED.cur_snapshot_id, model = EXCLUDED.model, source = EXCLUDED.source
+    RETURNING id, shop, scenario, week_window, lines, source, model, created_at, (xmax = 0) AS inserted`;
+  return { ...toBrief(rows[0]), inserted: Boolean(rows[0].inserted) };
 }
 
 export async function listBriefs(q: Q, limit = 50): Promise<{ briefs: SavedBrief[]; total: number }> {

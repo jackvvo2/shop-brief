@@ -1,7 +1,7 @@
 import type { AliasDetail, BriefFacts, CompareRow, ParseError, ShopContext } from "./pricing.ts";
 
 export interface QueryLogDTO { label: string; sql: string; ms: number; rows: number; error?: string }
-export interface AiCallDTO { ok: boolean; source: string; model: string | null; latencyMs: number | null; cacheHit: boolean; reason: string | null }
+export interface AiCallDTO { ok: boolean; source: string; model: string | null; latencyMs: number | null; cacheHit: boolean; reason: string | null; servedMs: number | null }
 
 export interface AnalyzeResponse {
   scenarioId: string | null;
@@ -32,4 +32,4 @@ export interface AnalyzeResponse {
   };
 }
 
-export interface SavedBriefDTO { id: number; shop: string; scenario: string | null; weekWindow: string; lines: string[]; source: string; model: string | null; createdAt: string }
+export interface SavedBriefDTO { inserted?: boolean; id: number; shop: string; scenario: string | null; weekWindow: string; lines: string[]; source: string; model: string | null; createdAt: string }

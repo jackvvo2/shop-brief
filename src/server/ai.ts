@@ -17,10 +17,18 @@ import { cacheGet, cachePut, rateLimitHit, sha256 } from "./repo.ts";
 export const MODELS = ["gpt-5.4-nano", "gpt-4.1-mini"] as const;
 const env = (k: string): string | undefined => (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env?.[k];
 
+/**
+ * Is the Netlify AI Gateway wired into this function?
+ * Any of the injected variables counts as "credentials injected" (Netlify sets
+ * OPENAI_API_KEY + OPENAI_BASE_URL and NETLIFY_AI_GATEWAY_KEY/URL together, but a
+ * cold or partially-initialised instance must never claim "not active" while
+ * the Gateway is clearly serving). `canCall` stays strict: a live call needs a key.
+ */
 export function gatewayStatus() {
   const hasKey = Boolean(env("OPENAI_API_KEY"));
   const viaGateway = Boolean(env("NETLIFY_AI_GATEWAY_KEY") || env("NETLIFY_AI_GATEWAY_URL"));
-  return { injected: hasKey, viaNetlifyGateway: viaGateway, primaryModel: MODELS[0] };
+  const baseUrl = Boolean(env("OPENAI_BASE_URL"));
+  return { injected: hasKey || viaGateway || baseUrl, viaNetlifyGateway: viaGateway, canCall: hasKey, primaryModel: MODELS[0] };
 }
 
 export interface AiCall<T> {
@@ -28,9 +36,12 @@ export interface AiCall<T> {
   value?: T;
   source: "ai-gateway" | "ai-cache" | "skipped";
   model: string | null;
+  /** Latency of the original Gateway call (for a cache hit: what it cost when first made). */
   latencyMs: number | null;
   cacheHit: boolean;
   reason?: string;
+  /** Time this request spent getting the answer (a cache hit is a few ms of SQL). */
+  servedMs?: number | null;
 }
 
 // In-memory guard (per warm function instance) in front of the DB-backed limiter.
@@ -90,14 +101,15 @@ export async function cachedAi<T>(opts: {
   const hash = await sha256(opts.kind + ":v1:" + MODELS.join(",") + ":" + opts.system + ":" + payload);
   if (opts.q) {
     try {
+      const t0 = Date.now();
       const hit = await cacheGet(opts.q, hash);
       if (hit) {
         const v = opts.validate(hit.output);
-        if (v.ok) return { ok: true, value: v.value, source: "ai-cache", model: hit.model, latencyMs: hit.latencyMs, cacheHit: true };
+        if (v.ok) return { ok: true, value: v.value, source: "ai-cache", model: hit.model, latencyMs: hit.latencyMs, cacheHit: true, servedMs: Date.now() - t0 };
       }
     } catch { /* cache is best-effort */ }
   }
-  if (!gatewayStatus().injected) {
+  if (!gatewayStatus().canCall) {
     return { ok: false, source: "skipped", model: null, latencyMs: null, cacheHit: false, reason: "gateway-not-injected" };
   }
   if (!(await allowAiCall(opts.q, opts.ip))) {

@@ -22,7 +22,7 @@ export class Q {
     return async <T = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T[]> => {
       const t0 = performance.now();
       const preview = strings.reduce((a, s, i) => a + s + (i < values.length ? "$" + (i + 1) : ""), "")
-        .replace(/\s+/g, " ").trim().slice(0, 220);
+        .replace(/\s+/g, " ").trim().slice(0, 1400);
       try {
         const rows = await this.exec(strings, values);
         this.logs.push({ label, sql: preview, ms: Math.round(performance.now() - t0), rows: rows.length });

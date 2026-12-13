@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BRIEF_PREFIXES, formatMoney, formatPct, formatUnitPrice, type CompareRow } from "./lib/pricing.ts";
 import { SCENARIOS, DEFAULT_SCENARIO } from "./lib/scenarios.ts";
 import type { AnalyzeResponse, QueryLogDTO, SavedBriefDTO } from "./lib/types.ts";
+import { groupQueries } from "./lib/queryGroups.ts";
+import { HISTORY_SQL_SHOWN } from "./lib/sqlShown.ts";
 import { fetchBriefs, fetchHistory, runAnalyze, saveBriefApi, type HistoryPointDTO } from "./client/api.ts";
 
 const ROWS_VISIBLE = 5;
@@ -24,6 +26,8 @@ const MESSY_CUR = [
   "Vanilla syrup SF 750 ml x4 @ $9.05 — Gull & Grain Supply",
 ].join("\n");
 
+const fmtMs = (n: number) => n.toLocaleString("en-US") + " ms";
+
 const unitStr = (v: number, unit: string) => (Number.isFinite(v) ? formatUnitPrice(v) + "/" + unit : "—");
 
 function badgeFor(r: CompareRow): { text: string; cls: string } {
@@ -39,13 +43,14 @@ function badgeFor(r: CompareRow): { text: string; cls: string } {
 const NUM_TOKEN = /([+−-]?\$?\d[\d,]*(?:\.\d+)?%?(?:\/(?:L|lb|ea|wk))?)/g;
 /** Keep "−$12.96/wk"-style tokens on one line and give them tabular figures. */
 function withNumbers(text: string) {
-  return text.split(NUM_TOKEN).map((part, i) => (i % 2 === 1 ? <span key={i} className="num-tok">{part}</span> : part));
+  // Only the headline figures (percent moves and $/wk impacts) are bold; other numbers stay regular weight.
+  return text.split(NUM_TOKEN).map((part, i) => (i % 2 === 1 ? <span key={i} className={"num-tok" + (/%|\/wk/.test(part) ? " key" : "")}>{part}</span> : part));
 }
 
 const REASONS: Record<string, string> = {
-  "gateway-not-injected": "AI Gateway env not injected here — activates after the first Netlify production deploy",
+  "gateway-not-injected": "AI Gateway credentials are not injected in this environment (local preview) — deterministic brief used",
   "rate-limited": "rate limit reached (6 AI calls/min per visitor) — deterministic brief used",
-  "all items matched deterministically": "all items matched deterministically — no AI needed",
+  "all items matched deterministically": "not needed — all items matched deterministically",
 };
 const reasonText = (r: string | null) => (r ? REASONS[r] ?? r : "");
 
@@ -82,7 +87,7 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveMsg, setSaveMsg] = useState("");
-  const [hoodOpen, setHoodOpen] = useState(true);
+  const [hoodOpen, setHoodOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 640);
   const [extraQueries, setExtraQueries] = useState<QueryLogDTO[]>([]);
   const reqId = useRef(0);
 
@@ -178,7 +183,7 @@ export default function App() {
         prevSnapshotId: data.snapshots.prevId, curSnapshotId: data.snapshots.curId,
       });
       setSaveState("saved");
-      setSaveMsg("Saved as brief #" + r.saved.id + " in Netlify Database");
+      setSaveMsg(r.saved.inserted === false ? "Already saved as brief #" + r.saved.id + " — refreshed, no duplicate stored" : "Saved as brief #" + r.saved.id + " in Netlify Database");
       setExtraQueries((q) => [...q, ...r.queries]);
       await loadBriefs();
     } catch (e) {
@@ -187,7 +192,16 @@ export default function App() {
     }
   };
 
-  const allQueries = [...(data?.hood.db.queries ?? []), ...extraQueries];
+  const allQueries = useMemo(() => groupQueries([...(data?.hood.db.queries ?? []), ...extraQueries]), [data, extraQueries]);
+  const ai = data?.hood.ai;
+  const gwActive = Boolean(ai && (ai.gatewayInjected || ai.viaNetlifyGateway || ai.brief.cacheHit || ai.normalize.cacheHit || ai.brief.source === "ai-gateway"));
+  const gwText = !data ? "" : data.hood.offline ? "offline preview" : gwActive
+    ? "credentials injected" + (ai!.brief.cacheHit ? " · cache hit" : ai!.brief.ok ? " · live call" : "")
+    : "not active here";
+  const spikeCls = spike ? "spike-text" : "neutral-text";
+  const dropCls = drop ? "drop-text" : "neutral-text";
+  const impact = data?.summary.weeklyImpact ?? 0;
+  const impactCls = impact >= 10 ? "spike-text" : impact <= -10 ? "drop-text" : "neutral-text";
   const visibleBriefs = showAllBriefs ? briefs : briefs.slice(0, ROWS_VISIBLE);
   const parseErrors = data ? [...data.parse.prev.errors.map((e) => ({ ...e, week: "Last week" })), ...data.parse.cur.errors.map((e) => ({ ...e, week: "This week" }))] : [];
 
@@ -198,7 +212,7 @@ export default function App() {
           <div className="mark" aria-hidden="true"><span /><span /><span /></div>
           <div>
             <h1>Shop Brief</h1>
-            <p className="tagline">Vendor price spikes, pack-size traps, and a 5-line Monday ops brief.</p>
+            <p className="tagline">Vendor price spikes, pack-size traps, and a <span className="nowrap">5-line</span> Monday ops brief.</p>
           </div>
         </div>
         <div className="mast-right">
@@ -213,8 +227,10 @@ export default function App() {
           <button key={s.id} className={"pill" + (!pasteOpen && scenarioId === s.id && data?.scenarioId === s.id ? " active" : "")}
             onClick={() => pickScenario(s.id)} title={s.blurb}>{s.title}</button>
         ))}
-        <button className={"pill outline" + (pasteOpen ? " active" : "")} onClick={() => setPasteOpen((o) => !o)}>Paste your own CSV / receipt</button>
+        <button className={"pill outline" + (pasteOpen ? " active" : "")} onClick={() => setPasteOpen((o) => !o)}>Paste your own CSV</button>
       </nav>
+
+      <p className="window-line" aria-live="polite">{windowLabel ? <>Comparing <b>{windowLabel}</b> · fictional demo data</> : "Loading this week's comparison…"}</p>
 
       {pasteOpen && (
         <section className="card paste" aria-label="Paste your own data">
@@ -242,30 +258,26 @@ export default function App() {
 
       {error && <div className="alert" role="alert">{error}</div>}
 
-      <section className="stats" aria-label="Summary">
+      <section className={"stats" + (loading ? " dim" : "")} aria-label="Summary" aria-busy={loading}>
         <button className="stat" onClick={() => jumpToRow(spike?.key, "spike")} disabled={!data}>
           <span className="stat-label">Biggest spike</span>
-          <span className="stat-value spike-text">{spike ? formatPct(spike.truePct!) : "None"}</span>
-          <span className="stat-sub">{spike ? spike.item + " · " + formatMoney(spike.impact, { sign: true }) + "/wk" : "No like-for-like increases"}</span>
-          <span className="stat-window">{windowLabel}</span>
+          <span className={"stat-value " + (data ? spikeCls : "pending")}>{!data ? "…" : spike ? formatPct(spike.truePct!) : "None"}</span>
+          <span className="stat-sub">{!data ? "Checking prices…" : spike ? spike.item + " · " + formatMoney(spike.impact, { sign: true }) + "/wk" : "No like-for-like increases"}</span>
         </button>
         <button className="stat" onClick={() => jumpToRow(drop?.key, "drop")} disabled={!data}>
           <span className="stat-label">Biggest drop</span>
-          <span className="stat-value drop-text">{drop ? formatPct(drop.truePct!) : "None"}</span>
-          <span className="stat-sub">{drop ? drop.item + " · " + formatMoney(drop.impact, { sign: true }) + "/wk" : "No like-for-like decreases"}</span>
-          <span className="stat-window">{windowLabel}</span>
+          <span className={"stat-value " + (data ? dropCls : "pending")}>{!data ? "…" : drop ? formatPct(drop.truePct!) : "None"}</span>
+          <span className="stat-sub">{!data ? "Checking prices…" : drop ? drop.item + " · " + formatMoney(drop.impact, { sign: true }) + "/wk" : "No like-for-like decreases"}</span>
         </button>
         <button className="stat" onClick={() => jumpToRow(undefined, "trap")} disabled={!data}>
           <span className="stat-label">Pack traps caught</span>
-          <span className="stat-value trap-text">{data?.summary.packTraps ?? "–"}</span>
+          <span className={"stat-value " + (data ? "trap-text" : "pending")}>{data?.summary.packTraps ?? "…"}</span>
           <span className="stat-sub">{data && data.summary.falseAlarmAvoided > 0 ? formatMoney(data.summary.falseAlarmAvoided) + " of fake moves filtered" : "Sticker vs per-unit price checked"}</span>
-          <span className="stat-window">{windowLabel}</span>
         </button>
         <button className="stat" onClick={() => { setFilter("all"); scrollToId("compare"); }} disabled={!data}>
           <span className="stat-label">Est. weekly impact</span>
-          <span className={"stat-value " + ((data?.summary.weeklyImpact ?? 0) > 0 ? "spike-text" : "drop-text")}>{data ? formatMoney(data.summary.weeklyImpact, { sign: true }) : "–"}</span>
+          <span className={"stat-value " + (data ? impactCls : "pending")}>{data ? formatMoney(data.summary.weeklyImpact, { sign: true }) : "…"}</span>
           <span className="stat-sub">{data ? "At this week's volume · " + data.summary.compared + " items compared" : ""}</span>
-          <span className="stat-window">{windowLabel}</span>
         </button>
       </section>
 
@@ -280,7 +292,7 @@ export default function App() {
               {data && (
                 <span className={"badge " + (data.brief.source === "deterministic" ? "muted" : data.brief.cacheHit ? "cache" : "ai")}>
                   {data.brief.source === "deterministic" ? "Deterministic" : data.brief.cacheHit ? "AI Gateway · cache hit" : "AI Gateway · live"}
-                  {data.brief.model ? " · " + data.brief.model : ""}{data.brief.latencyMs !== null ? " · " + data.brief.latencyMs + " ms" : ""}
+                  {data.brief.model ? " · " + data.brief.model : ""}{!data.brief.cacheHit && data.brief.latencyMs !== null ? " · " + fmtMs(data.brief.latencyMs) : ""}
                 </span>
               )}
             </div>
@@ -398,6 +410,78 @@ export default function App() {
         </main>
 
         <aside className="side-col">
+          <section id="hood" className="card hood">
+            <button className="hood-toggle" onClick={() => setHoodOpen((o) => !o)} aria-expanded={hoodOpen}>
+              <span><span className="eyebrow">Under the hood</span><h2>Netlify primitives at work</h2></span><span aria-hidden="true">{hoodOpen ? "−" : "+"}</span>
+            </button>
+            {data && (
+              <p className="hood-sum">
+                <span className={"badge tiny " + (data.hood.db.connected ? "drop" : "muted")}>Database {data.hood.db.connected ? "connected" : data.hood.offline ? "offline" : "not provisioned"}</span>
+                <span className={"badge tiny " + (gwActive ? "drop" : "muted")}>AI Gateway {gwText}</span>
+              </p>
+            )}
+            {hoodOpen && data && ai && (
+              <div className="hood-body">
+                <ol className="how small">
+                  <li><b>Parse &amp; normalize</b> messy lines into exact ml / g / each (TypeScript, no AI).</li>
+                  <li><b>Compare per unit</b> to separate real spikes from pack-size traps.</li>
+                  <li><b>AI Gateway</b> matches leftover names and writes the brief — cached by SHA-256 in <code>ai_cache</code>, rate-limited per visitor.</li>
+                  <li><b>Netlify Database</b> stores snapshots, line items and saved briefs; history uses a SQL window function.</li>
+                </ol>
+                <div className="prim">
+                  <div className="prim-head"><b>Netlify Database</b>
+                    <span className={"badge tiny " + (data.hood.db.connected ? "drop" : "muted")}>{data.hood.db.connected ? "connected" : data.hood.offline ? "API offline" : "not provisioned here"}</span></div>
+                  <p className="muted small">Managed Postgres via <code>@netlify/database</code>. Migrations <code>{data.hood.db.migrations.join(", ")}</code> applied on deploy.</p>
+                  {data.hood.db.counts && (
+                    <div className="counts">{Object.entries(data.hood.db.counts).map(([k, v]) => <span key={k}><b>{v}</b>{k}</span>)}</div>
+                  )}
+                  {data.hood.db.error && <p className="spike-text small">DB error: {data.hood.db.error}</p>}
+                  <ul className="queries" aria-label="Queries run for this view">
+                    {allQueries.length === 0 && <li className="muted small">No queries ran (database not connected in this environment).</li>}
+                    {allQueries.map((q) => (
+                      <li key={q.label + q.sql + q.deduped}>
+                        <span className="q-top">
+                          <b>{q.label}{q.count > 1 && <span className="q-count"> ×{q.count}</span>}</b>
+                          {q.deduped ? <span className="badge tiny trap">deduped (already stored)</span> : <span className="muted">{q.ms} ms · {q.rows} row{q.rows === 1 ? "" : "s"}</span>}
+                        </span>
+                        <code className="sql">{q.sql}</code>
+                      </li>
+                    ))}
+                    <li>
+                      <span className="q-top"><b>Week-over-week history (window function)</b><span className="muted">runs when you open a row</span></span>
+                      <code className="sql">{HISTORY_SQL_SHOWN}</code>
+                    </li>
+                  </ul>
+                </div>
+                <div className="prim">
+                  <div className="prim-head"><b>Netlify AI Gateway</b>
+                    <span className={"badge tiny " + (gwActive ? "drop" : "muted")}>{gwText}</span></div>
+                  <p className="muted small">Official <code>openai</code> SDK with no API key in the repo — Netlify injects the Gateway URL and key. Primary model <code>{ai.primaryModel}</code>.</p>
+                  {([["Item-name normalization", ai.normalize], ["5-line brief", ai.brief]] as const).map(([name, call]) => (
+                    <div key={name} className="ai-call">
+                      <span className="q-top"><b>{name}</b>
+                        <span className={"badge tiny " + (call.cacheHit ? "cache" : call.ok ? "ai" : "muted")}>{call.cacheHit ? "cache hit" : call.ok ? "live call" : call.source === "skipped" && call.reason === "all items matched deterministically" ? "not needed" : call.source === "skipped" ? "skipped" : "fallback"}</span></span>
+                      <span className="muted small">
+                        {call.model ? call.model + " · " : ""}
+                        {call.cacheHit && call.latencyMs !== null ? "cached " + fmtMs(call.servedMs ?? 0) + " · originally " + fmtMs(call.latencyMs) + " · " : call.latencyMs !== null ? fmtMs(call.latencyMs) + " · " : ""}
+                        {call.reason ? reasonText(call.reason) : call.ok ? "validated ✓ (numbers checked against facts)" : ""}
+                      </span>
+                    </div>
+                  ))}
+                  {data.aliasDetails.length > 0 && (
+                    <div className="small matched-names">
+                      <b>AI matched names</b> <span className="muted">(last week → this week)</span>
+                      <ul>{data.aliasDetails.map((d) => (
+                        <li key={d.thisWeekKey}>“{d.lastWeekName}” → “{d.thisWeekName}”</li>
+                      ))}</ul>
+                    </div>
+                  )}
+                </div>
+                <p className="muted small">Request time: {data.hood.totalMs} ms.</p>
+              </div>
+            )}
+          </section>
+
           <section id="saved" className="card">
             <div className="section-head">
               <div>
@@ -420,61 +504,6 @@ export default function App() {
             )}
             {briefs.length > ROWS_VISIBLE && (
               <button className="show-all" onClick={() => setShowAllBriefs((s) => !s)}>{showAllBriefs ? "Show fewer" : "Show all " + briefs.length}</button>
-            )}
-          </section>
-
-          <section id="hood" className="card hood">
-            <button className="hood-toggle" onClick={() => setHoodOpen((o) => !o)} aria-expanded={hoodOpen}>
-              <span><span className="eyebrow">Under the hood</span><h2>Netlify primitives at work</h2></span><span aria-hidden="true">{hoodOpen ? "−" : "+"}</span>
-            </button>
-            {hoodOpen && data && (
-              <div className="hood-body">
-                <div className="prim">
-                  <div className="prim-head"><b>Netlify Database</b>
-                    <span className={"badge tiny " + (data.hood.db.connected ? "drop" : "muted")}>{data.hood.db.connected ? "connected" : data.hood.offline ? "API offline" : "not provisioned here"}</span></div>
-                  <p className="muted small">Managed Postgres via <code>@netlify/database</code>. Migration <code>{data.hood.db.migrations.join(", ")}</code> applied on deploy.</p>
-                  {data.hood.db.counts && (
-                    <div className="counts">{Object.entries(data.hood.db.counts).map(([k, v]) => <span key={k}><b>{v}</b>{k}</span>)}</div>
-                  )}
-                  {data.hood.db.error && <p className="spike-text small">DB error: {data.hood.db.error}</p>}
-                  <ul className="queries">
-                    {allQueries.length === 0 && <li className="muted small">No queries ran (database not connected in this environment).</li>}
-                    {allQueries.slice(-12).map((q, i) => (
-                      <li key={i}><span className="q-top"><b>{q.label}</b><span className="muted">{q.ms} ms · {q.rows} row{q.rows === 1 ? "" : "s"}</span></span><code>{q.sql}</code></li>
-                    ))}
-                  </ul>
-                </div>
-                <div className="prim">
-                  <div className="prim-head"><b>Netlify AI Gateway</b>
-                    <span className={"badge tiny " + (data.hood.ai.gatewayInjected ? "drop" : "muted")}>{data.hood.ai.gatewayInjected ? "credentials injected" : "not active here"}</span></div>
-                  <p className="muted small">Official <code>openai</code> SDK with no API key in the repo — Netlify injects the Gateway URL and key. Primary model <code>{data.hood.ai.primaryModel}</code>.</p>
-                  {[["Item-name normalization", data.hood.ai.normalize], ["5-line brief", data.hood.ai.brief]].map(([name, c]) => {
-                    const call = c as AnalyzeResponse["hood"]["ai"]["brief"];
-                    return (
-                      <div key={name as string} className="ai-call">
-                        <span className="q-top"><b>{name as string}</b>
-                          <span className={"badge tiny " + (call.cacheHit ? "cache" : call.ok ? "ai" : "muted")}>{call.cacheHit ? "cache hit" : call.ok ? "live call" : call.source === "skipped" ? "skipped" : "fallback"}</span></span>
-                        <span className="muted small">{call.model ? call.model + " · " : ""}{call.latencyMs !== null ? call.latencyMs + " ms" + (call.cacheHit ? " (original)" : "") + " · " : ""}{call.reason ? reasonText(call.reason) : call.ok ? "validated ✓ (numbers checked against facts)" : ""}</span>
-                      </div>
-                    );
-                  })}
-                  {data.aliasDetails.length > 0 && (
-                    <div className="small matched-names">
-                      <b>AI matched names</b> <span className="muted">(last week → this week)</span>
-                      <ul>{data.aliasDetails.map((d) => (
-                        <li key={d.thisWeekKey}>“{d.lastWeekName}” → “{d.thisWeekName}”</li>
-                      ))}</ul>
-                    </div>
-                  )}
-                </div>
-                <ol className="how small">
-                  <li><b>Parse & normalize</b> messy lines into exact ml / g / each (TypeScript, no AI).</li>
-                  <li><b>Compare per unit</b> to separate real spikes from pack-size traps.</li>
-                  <li><b>AI Gateway</b> matches leftover names and writes the brief — cached by SHA-256 in <code>ai_cache</code>, rate-limited per visitor.</li>
-                  <li><b>Netlify Database</b> stores snapshots, line items and saved briefs; history uses a SQL window function.</li>
-                </ol>
-                <p className="muted small">Request time: {data.hood.totalMs} ms.</p>
-              </div>
             )}
           </section>
         </aside>

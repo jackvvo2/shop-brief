@@ -85,6 +85,8 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
   const useAi = brief.ok && brief.value;
   const counts = await guard(() => tableCounts(q!));
   const gw = gatewayStatus();
+  // A cache hit or live call is proof the Gateway is wired in, whatever this instance's env snapshot says.
+  const gatewayServed = [normalize, brief].some((c) => c.cacheHit || c.source === "ai-gateway");
 
   const payload: AnalyzeResponse = {
     scenarioId: scenario?.id ?? null,
@@ -122,7 +124,7 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
     hood: {
       db: { connected: Boolean(q), error: dbError, queries: q?.logs ?? [], counts, migrations: MIGRATIONS },
       ai: {
-        gatewayInjected: gw.injected, viaNetlifyGateway: gw.viaNetlifyGateway, primaryModel: gw.primaryModel,
+        gatewayInjected: gw.injected || gatewayServed, viaNetlifyGateway: gw.viaNetlifyGateway || gatewayServed, primaryModel: gw.primaryModel,
         normalize: strip(normalize), brief: strip(brief),
       },
       totalMs: Date.now() - t0,
@@ -132,5 +134,5 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
 }
 
 function strip<T>(c: AiCall<T>) {
-  return { ok: c.ok, source: c.source, model: c.model, latencyMs: c.latencyMs, cacheHit: c.cacheHit, reason: c.reason ?? null };
+  return { ok: c.ok, source: c.source, model: c.model, latencyMs: c.latencyMs, cacheHit: c.cacheHit, reason: c.reason ?? null, servedMs: c.servedMs ?? null };
 }

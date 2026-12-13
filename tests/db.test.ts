@@ -9,7 +9,9 @@ import { Q } from "../src/server/db.ts";
 import { cacheGet, cachePut, itemHistory, listBriefs, rateLimitHit, saveBrief, saveSnapshot, sha256, tableCounts } from "../src/server/repo.ts";
 import { handleAnalyze, FALLBACK_LABEL } from "../src/server/analyzeHandler.ts";
 import { handleBriefs, handleHistory, handleStatus } from "../src/server/briefsHandler.ts";
-import { MODELS, BRIEF_SYSTEM } from "../src/server/ai.ts";
+import { MODELS, BRIEF_SYSTEM, gatewayStatus } from "../src/server/ai.ts";
+import { groupQueries } from "../src/lib/queryGroups.ts";
+import { HISTORY_SQL_MARKER } from "../src/lib/sqlShown.ts";
 import { analyze, parseLines } from "../src/lib/pricing.ts";
 import { getScenario } from "../src/lib/scenarios.ts";
 import { MIGRATIONS } from "../src/lib/migrations.ts";
@@ -25,7 +27,7 @@ beforeAll(async () => {
   pg = new PGlite();
   const dir = new URL("../netlify/database/migrations/", import.meta.url);
   const files = readdirSync(dir).filter((f) => /^\d+_[a-z0-9_-]+\.sql$/.test(f)).sort();
-  expect(files).toEqual(["0001_init.sql", "0002_cleanup_warmup_briefs.sql"]);
+  expect(files).toEqual(["0001_init.sql", "0002_cleanup_warmup_briefs.sql", "0003_dedupe_saved_briefs.sql"]);
   expect(files).toEqual(MIGRATIONS);
   for (const f of files) await pg.exec(readFileSync(new URL(f, dir), "utf8"));
 });
@@ -200,5 +202,87 @@ describe("HTTP handlers end-to-end", () => {
     const st = await (await handleStatus(newQ())).json();
     expect(st.db.connected).toBe(true);
     expect(st.ai.injected).toBe(false);
+  });
+});
+
+describe("Hark & Muse polish (Dec 13)", () => {
+  const lines = ["Sales & labor: a", "Price spikes: b", "Drops & pack traps: c", "Bills due: d", "Action: e"];
+  const base = { shop: "Dedupe", scenario: "x", weekWindow: "W", lines, facts: {}, source: "ai-gateway", model: "m", prevSnapshotId: null, curSnapshotId: null };
+
+  it("saving an identical brief twice stores it once and refreshes the existing row", async () => {
+    const q = newQ();
+    const a = await saveBrief(q, base);
+    const b = await saveBrief(q, base);
+    expect(a.inserted).toBe(true);
+    expect(b.inserted).toBe(false);
+    expect(b.id).toBe(a.id);
+    const c = await saveBrief(q, { ...base, lines: [...lines.slice(0, 4), "Action: different"] });
+    expect(c.id).not.toBe(a.id);
+    const n = await pg.query<{ c: number }>("SELECT COUNT(*)::int c FROM saved_briefs WHERE shop = 'Dedupe'");
+    expect(n.rows[0].c).toBe(2);
+  });
+
+  it("0003 migration keeps only the newest of identical saved briefs and enforces uniqueness", async () => {
+    const mig = new PGlite();
+    const dir = new URL("../netlify/database/migrations/", import.meta.url);
+    await mig.exec(readFileSync(new URL("0001_init.sql", dir), "utf8"));
+    await mig.exec(readFileSync(new URL("0002_cleanup_warmup_briefs.sql", dir), "utf8"));
+    const ins = (l: string, w = "W") => mig.query(
+      "INSERT INTO saved_briefs (shop, scenario, week_window, lines, facts, source) VALUES ('T', 'coffee', $2, $1::jsonb, '{}'::jsonb, 'ai-gateway')", [JSON.stringify([l]), w]);
+    await ins("same"); await ins("same"); await ins("other"); await ins("same", "W2");
+    await mig.exec(readFileSync(new URL("0003_dedupe_saved_briefs.sql", dir), "utf8"));
+    const left = await mig.query<{ id: number; w: string }>("SELECT id, week_window w FROM saved_briefs ORDER BY id");
+    expect(left.rows.map((r) => r.id)).toEqual([2, 3, 4]); // id 1 (older duplicate) removed, newest kept
+    await mig.exec(readFileSync(new URL("0003_dedupe_saved_briefs.sql", dir), "utf8")); // idempotent
+    expect((await mig.query<{ c: number }>("SELECT COUNT(*)::int c FROM saved_briefs")).rows[0].c).toBe(3);
+    await expect(mig.query("INSERT INTO saved_briefs (shop, scenario, week_window, lines, facts, source, content_hash) SELECT shop, scenario, week_window, lines, facts, source, content_hash FROM saved_briefs LIMIT 1")).rejects.toThrow();
+  });
+
+  it("AI Gateway status: any injected variable counts, and a cache hit never reports 'not active'", async () => {
+    const keep = { ...process.env };
+    try {
+      for (const k of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "NETLIFY_AI_GATEWAY_KEY", "NETLIFY_AI_GATEWAY_URL"]) delete process.env[k];
+      expect(gatewayStatus()).toMatchObject({ injected: false, canCall: false });
+      process.env.NETLIFY_AI_GATEWAY_URL = "https://gw.example";
+      expect(gatewayStatus()).toMatchObject({ injected: true, viaNetlifyGateway: true, canCall: false });
+      delete process.env.NETLIFY_AI_GATEWAY_URL;
+      // cached brief is served although this instance sees no env at all -> the response still says injected
+      const s = getScenario("clean-week")!;
+      const a = analyze(s.prevText, s.curText, s.context);
+      const hash = await sha256("brief:v1:" + MODELS.join(",") + ":" + BRIEF_SYSTEM + ":" + JSON.stringify({ facts: a.facts, draft: a.fallback }));
+      const exists = await pg.query("SELECT 1 FROM ai_cache WHERE input_hash = $1", [hash]);
+      expect(exists.rows.length).toBe(1);
+      const body = (await (await handleAnalyze(post("/api/analyze", { scenarioId: "clean-week" }), "7.7.7.7", newQ())).json()) as AnalyzeResponse;
+      expect(body.brief.cacheHit).toBe(true);
+      expect(body.hood.ai.gatewayInjected).toBe(true);
+      expect(body.hood.ai.viaNetlifyGateway).toBe(true);
+      expect(body.hood.ai.brief.servedMs).toBeGreaterThanOrEqual(0);
+      expect(body.hood.ai.brief.latencyMs).toBe(812);
+      expect(body.hood.ai.normalize.reason).toBe("all items matched deterministically");
+    } finally {
+      for (const k of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "NETLIFY_AI_GATEWAY_KEY", "NETLIFY_AI_GATEWAY_URL"]) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; }
+    }
+  });
+
+  it("logs full SQL (no truncation) and groups repeated queries with a count and a deduped flag", async () => {
+    const q = newQ();
+    const s = getScenario("coffee-dairy-spike")!;
+    const a = analyze(s.prevText, s.curText, s.context);
+    await saveSnapshot(q, { shop: "G", weekLabel: "A", weekIndex: 0, source: "sample", scenario: s.id, items: a.prev.items });
+    await saveSnapshot(q, { shop: "G", weekLabel: "B", weekIndex: 1, source: "sample", scenario: s.id, items: a.cur.items });
+    await saveSnapshot(q, { shop: "G", weekLabel: "A", weekIndex: 0, source: "sample", scenario: s.id, items: a.prev.items }); // dedupes
+    const bulk = q.logs.find((l) => l.label.startsWith("Save line items"))!;
+    expect(bulk.sql.endsWith("unnest(")).toBe(false);
+    expect(bulk.sql).toContain("$13::numeric[])"); // the final parameter is present, not cut at 220 chars
+    const g = groupQueries(q.logs.map((l) => ({ ...l })));
+    const saves = g.filter((x) => x.label === "Save weekly snapshot");
+    expect(saves.map((x) => [x.count, x.deduped])).toEqual([[2, false], [1, true]]);
+    expect(g.find((x) => x.label === "Reuse existing snapshot")!.count).toBe(1);
+  });
+
+  it("the history query shown in Under the hood is the real window-function SQL", async () => {
+    const q = newQ();
+    await itemHistory(q, "oat-milk", null);
+    expect(q.logs[0].sql).toContain(HISTORY_SQL_MARKER);
   });
 });

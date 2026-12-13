@@ -19,7 +19,7 @@ export function analyzeLocally(input: { scenarioId?: string; prevText?: string; 
   const sc = getScenario(input.scenarioId);
   const ctx = sc?.context ?? PASTE_CONTEXT;
   const a = analyze(sc?.prevText ?? input.prevText ?? "", sc?.curText ?? input.curText ?? "", ctx);
-  const off = { ok: false, source: "skipped", model: null, latencyMs: null, cacheHit: false, reason: "API offline (static preview)" };
+  const off = { ok: false, source: "skipped", model: null, latencyMs: null, cacheHit: false, reason: "API offline (static preview)", servedMs: null };
   return {
     scenarioId: sc?.id ?? null, context: ctx, rows: a.rows,
     summary: {
