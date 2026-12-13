@@ -34,7 +34,17 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--line-2); p
 h1, h2 { font-family: var(--serif); font-weight: 700; letter-spacing: -0.01em; margin: 0; }
 h1 { font-size: 2rem; line-height: 1.05; }
 h2 { font-size: 1.3rem; line-height: 1.2; }
-.page { max-width: 1240px; margin: 0 auto; padding: 24px 28px 48px; }
+.page { max-width: 1240px; margin: 0 auto; padding: 24px 28px 96px; }
+html { scroll-padding-bottom: 88px; }
+/* Netlify injects a fixed "Powered by Netlify" badge at the bottom-right of every page.
+   Reserve a calm strip under the content so the badge never sits on top of any text. */
+body::after {
+  content: "Fictional demo data · Harbor Roast Cafe"; position: fixed; left: 0; right: 0; bottom: 0; height: 64px; z-index: 40;
+  display: flex; align-items: center; padding: 0 28px; font-size: 0.78rem; color: var(--muted);
+  background: var(--paper); border-top: 1px solid var(--line); pointer-events: none;
+}
+.matched-names ul { margin: 6px 0 0; padding-left: 18px; }
+.matched-names li { margin: 2px 0; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .small { font-size: 0.84rem; }
 .eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); margin: 0 0 2px; }
@@ -202,7 +212,8 @@ textarea:focus { outline: 2px solid var(--accent-2); outline-offset: 1px; border
 
 /* mobile */
 @media (max-width: 640px) {
-  .page { padding: 16px 14px 36px; }
+  .page { padding: 16px 14px 96px; }
+  body::after { padding: 0 14px; content: "Fictional demo data"; }
   h1 { font-size: 1.6rem; }
   .masthead { flex-direction: column; align-items: flex-start; }
   .mast-right { justify-content: flex-start; }

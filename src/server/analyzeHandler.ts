@@ -5,13 +5,14 @@
  *  3. save both weeks to Netlify Database (snapshots + line_items)
  *  4. AI Gateway 5-line brief, validated so it can't invent numbers (cached in ai_cache)
  */
-import { analyze, sanitizeAliases, unmatchedKeys, validateAiBrief, type Analysis } from "../lib/pricing.ts";
+import { aliasDetails, analyze, sanitizeAliases, unmatchedKeys, validateAiBrief, type Analysis } from "../lib/pricing.ts";
 import { getScenario, PASTE_CONTEXT } from "../lib/scenarios.ts";
 import { errText, newQ, type Q } from "./db.ts";
 import { saveSnapshot, tableCounts } from "./repo.ts";
 import { BRIEF_SYSTEM, cachedAi, gatewayStatus, NORMALIZE_SYSTEM, type AiCall } from "./ai.ts";
 import { json, readJson } from "./http.ts";
 import type { AnalyzeResponse } from "../lib/types.ts";
+import { MIGRATIONS } from "../lib/migrations.ts";
 
 export const FALLBACK_LABEL = "Deterministic fallback (deploy to Netlify to activate AI Gateway)";
 const MAX_TEXT = 20_000;
@@ -44,6 +45,7 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
 
   // 2. AI name normalisation (only when some items failed to match across weeks)
   const { newKeys, goneKeys } = unmatchedKeys(result.rows);
+  let aliasNames: ReturnType<typeof aliasDetails> = [];
   let normalize: AiCall<Record<string, string>> = { ok: false, source: "skipped", model: null, latencyMs: null, cacheHit: false, reason: "all items matched deterministically" };
   if (newKeys.length && goneKeys.length) {
     const rowsForCheck = result.rows;
@@ -59,6 +61,7 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
       },
     });
     if (normalize.ok && normalize.value && Object.keys(normalize.value).length) {
+      aliasNames = aliasDetails(normalize.value, rowsForCheck);
       result = analyze(prevText, curText, ctx, normalize.value);
     }
   }
@@ -104,6 +107,7 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
       cur: { format: result.cur.format, lines: result.cur.items.length, errors: result.cur.errors },
     },
     aliases,
+    aliasDetails: aliasNames,
     brief: {
       lines: useAi ? brief.value! : result.fallback,
       source: useAi ? brief.source : "deterministic",
@@ -116,7 +120,7 @@ export async function handleAnalyze(req: Request, ip: string, qOverride?: Q | nu
     },
     snapshots: { prevId: prevSnap?.id ?? null, curId: curSnap?.id ?? null, created: Boolean(prevSnap?.created || curSnap?.created) },
     hood: {
-      db: { connected: Boolean(q), error: dbError, queries: q?.logs ?? [], counts, migrations: ["0001_init.sql"] },
+      db: { connected: Boolean(q), error: dbError, queries: q?.logs ?? [], counts, migrations: MIGRATIONS },
       ai: {
         gatewayInjected: gw.injected, viaNetlifyGateway: gw.viaNetlifyGateway, primaryModel: gw.primaryModel,
         normalize: strip(normalize), brief: strip(brief),

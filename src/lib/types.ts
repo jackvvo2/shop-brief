@@ -1,4 +1,4 @@
-import type { BriefFacts, CompareRow, ParseError, ShopContext } from "./pricing.ts";
+import type { AliasDetail, BriefFacts, CompareRow, ParseError, ShopContext } from "./pricing.ts";
 
 export interface QueryLogDTO { label: string; sql: string; ms: number; rows: number; error?: string }
 export interface AiCallDTO { ok: boolean; source: string; model: string | null; latencyMs: number | null; cacheHit: boolean; reason: string | null }
@@ -17,6 +17,8 @@ export interface AnalyzeResponse {
     cur: { format: string; lines: number; errors: ParseError[] };
   };
   aliases: Record<string, string>;
+  /** The same matches, with the item names as written on each receipt (shown in Under the Hood). */
+  aliasDetails: AliasDetail[];
   brief: {
     lines: string[]; source: string; label: string; model: string | null; latencyMs: number | null;
     cacheHit: boolean; rejectedReason: string | null;

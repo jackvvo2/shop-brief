@@ -12,6 +12,7 @@ import { handleBriefs, handleHistory, handleStatus } from "../src/server/briefsH
 import { MODELS, BRIEF_SYSTEM } from "../src/server/ai.ts";
 import { analyze, parseLines } from "../src/lib/pricing.ts";
 import { getScenario } from "../src/lib/scenarios.ts";
+import { MIGRATIONS } from "../src/lib/migrations.ts";
 import type { AnalyzeResponse } from "../src/lib/types.ts";
 
 let pg: PGlite;
@@ -24,7 +25,8 @@ beforeAll(async () => {
   pg = new PGlite();
   const dir = new URL("../netlify/database/migrations/", import.meta.url);
   const files = readdirSync(dir).filter((f) => /^\d+_[a-z0-9_-]+\.sql$/.test(f)).sort();
-  expect(files).toEqual(["0001_init.sql"]);
+  expect(files).toEqual(["0001_init.sql", "0002_cleanup_warmup_briefs.sql"]);
+  expect(files).toEqual(MIGRATIONS);
   for (const f of files) await pg.exec(readFileSync(new URL(f, dir), "utf8"));
 });
 
@@ -62,7 +64,7 @@ describe("migration + repository", () => {
   it("saves and lists briefs with a total", async () => {
     const q = newQ();
     const lines = ["Sales & labor: a", "Price spikes: b", "Drops & pack traps: c", "Bills due: d", "Action: e"];
-    const saved = await saveBrief(q, { shop: "T", scenario: "x", weekWindow: "W2 vs W1", lines, facts: { a: 1 }, source: "deterministic", model: null, prevSnapshotId: null, curSnapshotId: null });
+    const saved = await saveBrief(q, { shop: "T", scenario: "x", weekWindow: "W2 vs W1", lines, facts: { a: 1 }, source: "ai-gateway", model: "gpt-5.4-nano", prevSnapshotId: null, curSnapshotId: null });
     expect(saved.lines).toEqual(lines);
     const list = await listBriefs(q, 5);
     expect(list.total).toBe(1);
@@ -160,11 +162,35 @@ describe("HTTP handlers end-to-end", () => {
   it("saves a brief through POST /api/briefs and lists it", async () => {
     const s = getScenario("coffee-dairy-spike")!;
     const lines = analyze(s.prevText, s.curText, s.context).fallback;
-    const res = await handleBriefs(post("/api/briefs", { lines, facts: {}, source: "deterministic", weekWindow: "Dec 7 – Dec 13 vs Nov 30 – Dec 6", scenario: s.id }), "9.9.9.9", newQ());
+    const res = await handleBriefs(post("/api/briefs", { lines, facts: {}, source: "ai-gateway", model: "gpt-5.4-nano", weekWindow: "Dec 7 – Dec 13 vs Nov 30 – Dec 6", scenario: s.id }), "9.9.9.9", newQ());
     expect(res.status).toBe(201);
     const list = await (await handleBriefs(new Request("http://x/api/briefs?limit=5"), "9.9.9.9", newQ())).json();
     expect(list.briefs[0].lines).toEqual(lines);
     expect((await handleBriefs(post("/api/briefs", { lines: ["nope"] }), "9.9.9.9", newQ())).status).toBe(400);
+  });
+
+  it("keeps deterministic fallbacks out of the public history", async () => {
+    const lines = ["Sales & labor: a", "Price spikes: b", "Drops & pack traps: c", "Bills due: d", "Action: e"];
+    const res = await handleBriefs(post("/api/briefs", { lines, facts: {}, source: "deterministic" }), "8.8.8.8", newQ());
+    expect(res.status).toBe(422);
+    const list = await (await handleBriefs(new Request("http://x/api/briefs?limit=50"), "8.8.8.8", newQ())).json();
+    expect(list.briefs.some((b: { source: string }) => b.source === "deterministic")).toBe(false);
+  });
+
+  it("0002 migration removes deterministic warm-up briefs, keeps AI briefs, and saving still works", async () => {
+    const mig = new PGlite();
+    const dir = new URL("../netlify/database/migrations/", import.meta.url);
+    await mig.exec(readFileSync(new URL("0001_init.sql", dir), "utf8"));
+    const ins = (source: string) => mig.query(
+      "INSERT INTO saved_briefs (shop, week_window, lines, facts, source) VALUES ('T', 'W', '[]'::jsonb, '{}'::jsonb, $1)", [source]);
+    await ins("deterministic"); await ins("ai-gateway"); await ins("ai-cache"); await ins("deterministic");
+    await mig.exec(readFileSync(new URL("0002_cleanup_warmup_briefs.sql", dir), "utf8"));
+    const left = await mig.query<{ source: string }>("SELECT source FROM saved_briefs ORDER BY id");
+    expect(left.rows.map((r) => r.source)).toEqual(["ai-gateway", "ai-cache"]);
+    await ins("ai-gateway");
+    expect((await mig.query<{ c: number }>("SELECT COUNT(*)::int c FROM saved_briefs")).rows[0].c).toBe(3);
+    await mig.exec(readFileSync(new URL("0002_cleanup_warmup_briefs.sql", dir), "utf8")); // idempotent
+    expect((await mig.query<{ c: number }>("SELECT COUNT(*)::int c FROM saved_briefs")).rows[0].c).toBe(3);
   });
 
   it("history and status endpoints", async () => {

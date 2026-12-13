@@ -595,6 +595,23 @@ export function sanitizeAliases(proposed: Record<string, unknown>, rows: Compare
   return out;
 }
 
+export interface AliasDetail { lastWeekKey: string; thisWeekKey: string; lastWeekName: string; thisWeekName: string }
+
+/** Turn canonical-key aliases (this week → last week) into the names as they were written on the receipts. */
+export function aliasDetails(aliases: Record<string, string>, rows: CompareRow[]): AliasDetail[] {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const out: AliasDetail[] = [];
+  for (const [thisKey, lastKey] of Object.entries(aliases)) {
+    const cur = byKey.get(thisKey)?.cur;
+    const prev = byKey.get(lastKey)?.prev;
+    out.push({
+      lastWeekKey: lastKey, thisWeekKey: thisKey,
+      lastWeekName: (prev?.rawNames[0] ?? lastKey).trim(), thisWeekName: (cur?.rawNames[0] ?? thisKey).trim(),
+    });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- summary & brief facts
 
 export interface ShopContext {

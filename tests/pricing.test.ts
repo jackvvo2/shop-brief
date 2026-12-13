@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   analyze, buildFacts, formatUnitPrice, canonicalize, compareWeeks, fallbackBrief, formatMoney, formatPct, numbersIn, parseLines, parseMoney,
-  parsePack, pctChange, round, sanitizeAliases, summarize, unitPrice, validateAiBrief, BRIEF_PREFIXES,
+  aliasDetails, parsePack, pctChange, round, sanitizeAliases, summarize, unitPrice, validateAiBrief, BRIEF_PREFIXES,
 } from "../src/lib/pricing.ts";
 import { SCENARIOS, getScenario, PASTE_CONTEXT } from "../src/lib/scenarios.ts";
 
@@ -215,6 +215,17 @@ describe("compareWeeks — real spikes vs pack traps", () => {
     const merged = compareWeeks(prev, cur, aliases);
     expect(merged).toHaveLength(1);
     expect(merged[0]).toMatchObject({ status: "spike", truePct: 11.7 });
+  });
+  it("reports alias matches with the names as written on the receipts, not canonical keys", () => {
+    const prev = parseLines("Sugar-free van syr 750ml x4 @ $8.10 — G").items;
+    const cur = parseLines("Vanilla syrup SF 750 ml x4 @ $9.05 — G").items;
+    const rows = compareWeeks(prev, cur);
+    const newKey = rows.find((r) => r.status === "new")!.key;
+    const goneKey = rows.find((r) => r.status === "gone")!.key;
+    const d = aliasDetails({ [newKey]: goneKey }, rows);
+    expect(d).toEqual([{ lastWeekKey: goneKey, thisWeekKey: newKey, lastWeekName: "Sugar-free van syr", thisWeekName: "Vanilla syrup SF" }]);
+    expect(d[0].lastWeekName).not.toBe(goneKey);
+    expect(aliasDetails({}, rows)).toEqual([]);
   });
 });
 

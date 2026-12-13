@@ -1,4 +1,5 @@
 import { analyze } from "../lib/pricing.ts";
+import { MIGRATIONS } from "../lib/migrations.ts";
 import { getScenario, PASTE_CONTEXT } from "../lib/scenarios.ts";
 import type { AnalyzeResponse, SavedBriefDTO, QueryLogDTO } from "../lib/types.ts";
 
@@ -29,10 +30,11 @@ export function analyzeLocally(input: { scenarioId?: string; prevText?: string; 
     facts: a.facts,
     parse: { prev: { format: a.prev.format, lines: a.prev.items.length, errors: a.prev.errors }, cur: { format: a.cur.format, lines: a.cur.items.length, errors: a.cur.errors } },
     aliases: {},
+    aliasDetails: [],
     brief: { lines: a.fallback, source: "deterministic", label: FALLBACK_LABEL, model: null, latencyMs: null, cacheHit: false, rejectedReason: "API offline" },
     snapshots: { prevId: null, curId: null, created: false },
     hood: {
-      db: { connected: false, error: null, queries: [], counts: null, migrations: ["0001_init.sql"] },
+      db: { connected: false, error: null, queries: [], counts: null, migrations: MIGRATIONS },
       ai: { gatewayInjected: false, viaNetlifyGateway: false, primaryModel: "gpt-5.4-nano", normalize: off, brief: off },
       totalMs: 0, offline: true,
     },

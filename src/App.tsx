@@ -301,10 +301,11 @@ export default function App() {
                 </p>
                 <div className="brief-actions">
                   <button className="btn primary" onClick={copyBrief}>{copied ? "Copied ✓" : "Copy brief"}</button>
-                  <button className="btn" onClick={saveBrief} disabled={saveState === "saving" || saveState === "saved" || !data.hood.db.connected}>
+                  <button className="btn" onClick={saveBrief} disabled={saveState === "saving" || saveState === "saved" || !data.hood.db.connected || data.brief.source === "deterministic"}>
                     {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved ✓" : "Save to history"}
                   </button>
                   {!data.hood.db.connected && <span className="muted small">Saving needs Netlify Database (live site).</span>}
+                  {data.hood.db.connected && data.brief.source === "deterministic" && <span className="muted small">History keeps AI Gateway briefs only — re-run in a minute to save one.</span>}
                   {saveMsg && saveState !== "idle" && <span className={"small " + (saveState === "error" ? "spike-text" : "drop-text")}>{saveMsg}</span>}
                 </div>
               </>
@@ -457,8 +458,13 @@ export default function App() {
                       </div>
                     );
                   })}
-                  {Object.keys(data.aliases).length > 0 && (
-                    <p className="small">AI matched names: {Object.entries(data.aliases).map(([a, b]) => "“" + a + "” → “" + b + "”").join(", ")}</p>
+                  {data.aliasDetails.length > 0 && (
+                    <div className="small matched-names">
+                      <b>AI matched names</b> <span className="muted">(last week → this week)</span>
+                      <ul>{data.aliasDetails.map((d) => (
+                        <li key={d.thisWeekKey}>“{d.lastWeekName}” → “{d.thisWeekName}”</li>
+                      ))}</ul>
+                    </div>
                   )}
                 </div>
                 <ol className="how small">

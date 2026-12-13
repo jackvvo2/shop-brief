@@ -3,6 +3,7 @@ import { newQ, type Q } from "./db.ts";
 import { itemHistory, listBriefs, saveBrief, tableCounts } from "./repo.ts";
 import { gatewayStatus } from "./ai.ts";
 import { json, readJson, softLimit } from "./http.ts";
+import { MIGRATIONS } from "../lib/migrations.ts";
 
 const DB_OFF = { error: "Netlify Database isn't connected here (local preview). Deploy to Netlify to save history.", dbConnected: false };
 
@@ -30,7 +31,10 @@ export async function handleBriefs(req: Request, ip: string, qOverride?: Q | nul
   const id = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : null);
   const facts = b.facts && typeof b.facts === "object" ? b.facts : {};
   if (JSON.stringify(facts).length > 12_000) return json({ error: "facts too large" }, 413);
-  const source = ["ai-gateway", "ai-cache", "deterministic"].includes(String(b.source)) ? String(b.source) : "deterministic";
+  if (!["ai-gateway", "ai-cache"].includes(String(b.source))) {
+    return json({ error: "Only briefs written by AI Gateway are saved to the public history." }, 422);
+  }
+  const source = String(b.source);
   try {
     const saved = await saveBrief(q, {
       shop: str(b.shop) ?? "Harbor Roast Cafe", scenario: str(b.scenario, 60), weekWindow: str(b.weekWindow) ?? "This week",
@@ -64,5 +68,5 @@ export async function handleStatus(qOverride?: Q | null): Promise<Response> {
   if (q) {
     try { counts = await tableCounts(q); } catch (e) { error = String((e as Error).message).slice(0, 200); }
   }
-  return json({ db: { connected: Boolean(q), counts, error, queries: q?.logs ?? [], migrations: ["0001_init.sql"] }, ai: gatewayStatus() });
+  return json({ db: { connected: Boolean(q), counts, error, queries: q?.logs ?? [], migrations: MIGRATIONS }, ai: gatewayStatus() });
 }

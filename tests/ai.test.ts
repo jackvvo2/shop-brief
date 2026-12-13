@@ -83,6 +83,9 @@ describe("AI Gateway path (mocked gateway)", () => {
     }), "6.6.6.6", newQ())).json()) as AnalyzeResponse;
     expect(res.hood.ai.normalize.ok).toBe(true);
     expect(Object.keys(res.aliases)).toHaveLength(1);
+    expect(res.aliasDetails).toHaveLength(1);
+    expect(res.aliasDetails[0]).toMatchObject({ lastWeekName: "Sugar-free van syr", thisWeekName: "Vanilla syrup SF" });
+    expect(res.aliasDetails[0].thisWeekKey).toBe(Object.keys(res.aliases)[0]);
     expect(res.rows).toHaveLength(1);
     expect(res.rows[0]).toMatchObject({ status: "spike", truePct: 11.7 });
   });
